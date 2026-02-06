@@ -1,0 +1,282 @@
+Description
+Ye project ek RAG (Retrieval-Augmented Generation) based system hai jo large codebases (lakho lines) ko semantically search karta hai aur unka human-readable explanation deta hai.
+ Isme Prompt Compression use hota hai taaki LLM context limit ke andar relevant code hi jaye.
+
+2. Problem Statement
+Large codebases ko samajhna mushkil hota hai:
+New developers ke liye
+
+
+Legacy projects ke liye
+
+
+Jab documentation available na ho
+
+
+Normal search sirf keywords dekhta hai, meaning nahi.
+
+3. Solution
+Humne ek RAG system banaya jo:
+Code ko functions / classes me todta hai
+
+
+Unke embeddings banata hai
+
+
+User ke question ke hisaab se relevant code nikalta hai
+
+
+Prompt compress karke LLM ko deta hai
+
+
+Clear explanation generate karta hai
+
+
+
+4. Architecture Flow
+User Question
+   ↓
+Query Embedding
+   ↓
+FAISS Vector Database
+   ↓
+Relevant Code Chunks
+   ↓
+Prompt Compression
+   ↓
+LLM (Explanation)
+   ↓
+Answer
+
+
+5. Technology Stack
+Python
+
+
+OpenAI API
+
+
+FAISS (Vector Database)
+
+
+Tree-Sitter (Code Parsing)
+
+
+RAG Architecture
+
+
+
+6. Project Structure
+code-doc-navigator/
+├── ingest.py
+├── query.py
+├── rag.py
+├── compressor.py
+├── chunker.py
+├── requirements.txt
+└── sample_repo/   (ZIP se download kiya hua code)
+
+
+7. Code Implementation
+
+7.1 requirements.txt
+openai
+faiss-cpu
+tree-sitter
+tree-sitter-languages
+numpy
+tiktoken
+
+
+7.2 chunker.py
+Code ko functions / classes me todta hai
+from tree_sitter_languages import get_parser
+
+def chunk_code(code, language, file_path):
+    parser = get_parser(language)
+    tree = parser.parse(bytes(code, "utf8"))
+    root = tree.root_node
+
+    chunks = []
+
+    def walk(node):
+        if node.type in ["function_definition", "class_definition"]:
+            snippet = code[node.start_byte:node.end_byte]
+            chunks.append({
+                "code": snippet,
+                "file": file_path,
+                "language": language
+            })
+        for child in node.children:
+            walk(child)
+
+    walk(root)
+    return chunks
+
+
+7.3 compressor.py
+Prompt Compression Logic
+import tiktoken
+enc = tiktoken.encoding_for_model("gpt-4")
+
+def compress_chunks(chunks, max_tokens=1200):
+    used_tokens = 0
+    compressed = []
+
+    for c in chunks:
+        text = f"""
+File: {c['file']}
+Language: {c['language']}
+Code:
+{c['code'][:400]}
+"""
+        tokens = len(enc.encode(text))
+        if used_tokens + tokens > max_tokens:
+            break
+        used_tokens += tokens
+        compressed.append(text)
+
+    return "\n".join(compressed)
+
+
+7.4 ingest.py
+Codebase ko index karta hai
+import os
+import faiss
+import openai
+import numpy as np
+from chunker import chunk_code
+
+openai.api_key = "YOUR_API_KEY"
+
+index = faiss.IndexFlatL2(1536)
+metadata = []
+
+def embed(text):
+    res = openai.embeddings.create(
+        model="text-embedding-3-large",
+        input=text
+    )
+    return np.array(res.data[0].embedding, dtype="float32")
+
+for root, _, files in os.walk("sample_repo"):
+    for file in files:
+        if file.endswith(".py"):
+            path = os.path.join(root, file)
+            code = open(path, encoding="utf-8").read()
+
+            chunks = chunk_code(code, "python", path)
+            for c in chunks:
+                index.add(embed(c["code"]).reshape(1, -1))
+                metadata.append(c)
+
+faiss.write_index(index, "code.index")
+np.save("meta.npy", metadata)
+
+
+7.5 rag.py
+Retrieval + Generation
+import faiss
+import openai
+import numpy as np
+from compressor import compress_chunks
+
+openai.api_key = "YOUR_API_KEY"
+
+index = faiss.read_index("code.index")
+metadata = np.load("meta.npy", allow_pickle=True)
+
+def embed(text):
+    res = openai.embeddings.create(
+        model="text-embedding-3-large",
+        input=text
+    )
+    return np.array(res.data[0].embedding, dtype="float32")
+
+def ask(question):
+    q_vec = embed(question).reshape(1, -1)
+    _, ids = index.search(q_vec, 8)
+
+    chunks = [metadata[i] for i in ids[0]]
+    context = compress_chunks(chunks)
+
+    prompt = f"""
+You are a senior software engineer.
+
+Context:
+{context}
+
+Question:
+{question}
+"""
+
+    response = openai.chat.completions.create(
+        model="gpt-4.1",
+        messages=[{"role": "user", "content": prompt}]
+    )
+
+    return response.choices[0].message.content
+
+
+7.6 query.py
+User se question leta hai
+from rag import ask
+
+while True:
+    q = input("Ask about the codebase: ")
+    print("\n", ask(q), "\n")
+
+
+8. How to Run (Without Git)
+GitHub se ZIP download karo
+
+
+ZIP extract karke sample_repo naam do
+
+
+Libraries install:
+
+ pip install -r requirements.txt
+
+
+Code index karo:
+
+ python ingest.py
+
+
+Questions poocho:
+
+ python query.py
+
+
+
+9. Example Questions
+How does authentication work?
+
+
+Explain main application flow
+
+
+Where is database connection handled?
+
+
+What design pattern is used?
+
+
+
+10. Conclusion
+Is project me humne dikhaya ki kaise:
+RAG
+
+
+Vector Databases
+
+
+Prompt Compression
+
+
+ka use karke ek powerful Code Documentation Navigator banaya ja sakta hai jo real-world large systems me kaam aaye.
+
+11. Author
+NAME:-LAKSHYA BHARDWAJ
+COLLEGE:-WORLD COLLEGE OF TECHNOLOGY AND MANAGEMENT GURGOAN
