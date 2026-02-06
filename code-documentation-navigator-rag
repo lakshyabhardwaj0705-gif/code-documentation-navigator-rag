@@ -1,0 +1,323 @@
+Project Description
+
+The Code Documentation Navigator is a Retrieval-Augmented Generation (RAG) based system designed to navigate, search, and explain large codebases containing millions of lines of code.
+
+It allows users to ask natural language questions about a codebase and receive clear, human-readable explanations, using semantic search and prompt compression to efficiently manage LLM context limits.
+
+Problem Statement
+
+Understanding large or legacy codebases is challenging due to:
+
+Lack of proper documentation
+
+Complex architecture
+
+Manual keyword-based searching
+
+Traditional tools such as grep or IDE search operate on keywords, not on semantic meaning.
+
+Objective
+
+To build a system that:
+
+Performs semantic code search
+
+Explains code patterns and architecture
+
+Uses prompt compression to reduce token usage
+
+Scales to very large repositories
+
+Works without Git (supports ZIP-based ingestion)
+
+System Architecture
+User Query
+   ↓
+Query Embedding
+   ↓
+FAISS Vector Database
+   ↓
+Relevant Code Retrieval
+   ↓
+Prompt Compression
+   ↓
+LLM Explanation
+   ↓
+Final Answer
+
+Technology Stack
+
+Python
+
+OpenAI API
+
+FAISS (Vector Database)
+
+Tree-Sitter (Syntax-aware Code Parsing)
+
+RAG Architecture
+
+Project Structure
+code-documentation-navigator-rag/
+├── ingest.py
+├── query.py
+├── rag.py
+├── compressor.py
+├── chunker.py
+├── requirements.txt
+└── sample_repo/   # Extracted ZIP of any codebase
+
+How the System Works
+Step 1: Code Ingestion
+
+The system scans the extracted codebase folder (sample_repo) and reads all Python files recursively.
+
+Step 2: Semantic Chunking
+
+Code is split into logical units (functions and classes) using Tree-Sitter.
+
+Step 3: Embedding Generation
+
+Each code chunk is converted into vector embeddings and stored in FAISS.
+
+Step 4: Retrieval
+
+The user query is embedded, and the most relevant code chunks are retrieved.
+
+Step 5: Prompt Compression
+
+Only important parts of the retrieved code are sent to the LLM.
+
+Step 6: Answer Generation
+
+The LLM generates a clear explanation using the compressed context.
+
+Installation & Setup (Without Git)
+1. Install Dependencies
+pip install -r requirements.txt
+
+
+Or manually:
+
+pip install openai faiss-cpu tree-sitter tree-sitter-languages numpy tiktoken
+
+2. Add OpenAI API Key
+
+In all Python files:
+
+openai.api_key = "YOUR_API_KEY"
+
+3. Add Codebase
+
+Download any GitHub repository as ZIP
+
+Extract it
+
+Rename the folder to:
+
+sample_repo
+
+4. Index the Codebase
+python ingest.py
+
+
+This generates:
+
+code.index
+meta.npy
+
+5. Ask Questions
+python query.py
+
+Example Questions
+
+How does authentication work?
+
+Explain the main application flow
+
+Where is the database connection handled?
+
+What design patterns are used?
+
+Code Implementation
+requirements.txt
+openai
+faiss-cpu
+tree-sitter
+tree-sitter-languages
+numpy
+tiktoken
+
+chunker.py
+
+Semantic code chunking using Tree-Sitter
+
+from tree_sitter_languages import get_parser
+
+def chunk_code(code, language, file_path):
+    parser = get_parser(language)
+    tree = parser.parse(bytes(code, "utf8"))
+    root = tree.root_node
+
+    chunks = []
+
+    def walk(node):
+        if node.type in ["function_definition", "class_definition"]:
+            snippet = code[node.start_byte:node.end_byte]
+            chunks.append({
+                "code": snippet,
+                "file": file_path,
+                "language": language
+            })
+        for child in node.children:
+            walk(child)
+
+    walk(root)
+    return chunks
+
+compressor.py
+
+Prompt Compression Logic
+
+import tiktoken
+enc = tiktoken.encoding_for_model("gpt-4")
+
+def compress_chunks(chunks, max_tokens=1200):
+    used_tokens = 0
+    compressed = []
+
+    for c in chunks:
+        text = f"""
+File: {c['file']}
+Language: {c['language']}
+Code:
+{c['code'][:400]}
+"""
+        tokens = len(enc.encode(text))
+        if used_tokens + tokens > max_tokens:
+            break
+        used_tokens += tokens
+        compressed.append(text)
+
+    return "\n".join(compressed)
+
+ingest.py
+
+Indexes the codebase into FAISS
+
+import os
+import faiss
+import openai
+import numpy as np
+from chunker import chunk_code
+
+openai.api_key = "YOUR_API_KEY"
+
+index = faiss.IndexFlatL2(1536)
+metadata = []
+
+def embed(text):
+    res = openai.embeddings.create(
+        model="text-embedding-3-large",
+        input=text
+    )
+    return np.array(res.data[0].embedding, dtype="float32")
+
+for root, _, files in os.walk("sample_repo"):
+    for file in files:
+        if file.endswith(".py"):
+            path = os.path.join(root, file)
+            code = open(path, encoding="utf-8").read()
+
+            for chunk in chunk_code(code, "python", path):
+                index.add(embed(chunk["code"]).reshape(1, -1))
+                metadata.append(chunk)
+
+faiss.write_index(index, "code.index")
+np.save("meta.npy", metadata)
+
+rag.py
+
+Retrieval + Generation
+
+import faiss
+import openai
+import numpy as np
+from compressor import compress_chunks
+
+openai.api_key = "YOUR_API_KEY"
+
+index = faiss.read_index("code.index")
+metadata = np.load("meta.npy", allow_pickle=True)
+
+def embed(text):
+    res = openai.embeddings.create(
+        model="text-embedding-3-large",
+        input=text
+    )
+    return np.array(res.data[0].embedding, dtype="float32")
+
+def ask(question):
+    q_vec = embed(question).reshape(1, -1)
+    _, ids = index.search(q_vec, 8)
+
+    chunks = [metadata[i] for i in ids[0]]
+    context = compress_chunks(chunks)
+
+    prompt = f"""
+You are a senior software engineer.
+
+Context:
+{context}
+
+Question:
+{question}
+"""
+
+    response = openai.chat.completions.create(
+        model="gpt-4.1",
+        messages=[{"role": "user", "content": prompt}]
+    )
+
+    return response.choices[0].message.content
+
+query.py
+
+CLI Interface
+
+from rag import ask
+
+while True:
+    question = input("Ask about the codebase: ")
+    print("\n", ask(question), "\n")
+
+Advantages
+
+Semantic understanding of code
+
+No Git dependency
+
+Ideal for onboarding and legacy systems
+
+Resume and portfolio ready
+
+Limitations
+
+API usage cost
+
+Initial indexing time for very large repositories
+
+Future Enhancements
+
+FastAPI Web UI
+
+VS Code Extension
+
+Dependency graph visualization
+
+Multi-language support
+
+Author
+
+NAME:-LAKSHYA BHARDWAJ
+COLLEGE:-WORLD COLLEGE OF TECHNOLOGY AND MANAGEMENT
